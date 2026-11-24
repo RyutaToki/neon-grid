@@ -1,0 +1,14 @@
+[Unit]
+Description=RGB de ESTACIÓN en los periféricos (OpenRGB), sincronizado con los widgets
+After=openrgb-servidor.service graphical-session.target
+Wants=openrgb-servidor.service
+
+[Service]
+ExecStartPre=/bin/sleep 3
+ExecStart=/usr/bin/python3 -I -S %h/.local/bin/neongrid-rgb-perifericos
+ExecStopPost=/usr/bin/python3 -I -S %h/.local/bin/neongrid-rgb-perifericos --restaurar
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

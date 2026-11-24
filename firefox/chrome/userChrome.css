@@ -1,0 +1,32 @@
+/* neon-grid: acento RGB en la interfaz de Firefox (no afecta a las páginas).
+   Ciclo de 20 s como el resto del escritorio, a saltos (36 pasos) para no recalcular estilos a cada fotograma. */
+@property --ng-rgb {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #FF1F26;
+}
+
+@keyframes ng-arcoiris {
+  0%      { --ng-rgb: #FF1F26; }
+  16.667% { --ng-rgb: #FFFF1F; }
+  33.333% { --ng-rgb: #1FFF1F; }
+  50%     { --ng-rgb: #1FFFFF; }
+  66.667% { --ng-rgb: #1F1FFF; }
+  83.333% { --ng-rgb: #FF1FFF; }
+  100%    { --ng-rgb: #FF1F26; }
+}
+
+:root {
+  animation: ng-arcoiris 20s steps(6, end) infinite;
+  --color-accent-primary: var(--ng-rgb) !important;
+  --focus-outline-color: var(--ng-rgb) !important;
+  --toolbar-field-focus-border-color: var(--ng-rgb) !important;
+  --tab-selected-line-color: var(--ng-rgb) !important;
+  --tab-attention-icon-color: var(--ng-rgb) !important;
+  --toolbarbutton-icon-fill-attention: var(--ng-rgb) !important;
+  --lwt-tab-line-color: var(--ng-rgb) !important;
+  --urlbarView-highlight-background: var(--ng-rgb) !important;
+  --urlbar-box-focus-bgcolor: color-mix(in srgb, var(--ng-rgb) 25%, transparent) !important;
+}
+
+#urlbar ::selection, #searchbar ::selection { background-color: var(--ng-rgb) !important; }

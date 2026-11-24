@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""RGB de ESTACIÓN fuera de QML, con el mismo ciclo de 20 s y el mismo reloj que los widgets (Rgb.qml) y los bordes:
+  - Konsole: rojo de la paleta (ANSI 1, prompt de fish, fastfetch) y cursor de texto, cada 1/36 de vuelta.
+  - Puntero del ratón: temas fijos NeonGrid-RGB-NN (generar_cursor.py), cada 1/36 de vuelta.
+  - Aplicaciones de KDE: color de acento, cada 4/36 de vuelta (cada cambio obliga a repintar todas las apps).
+Al parar el servicio se dejan el cursor NeonGrid y el acento rojo.
+
+Konsole:
+
+Genera PASOS perfiles ocultos «NeonGrid RGB NN» (con su esquema de color) a partir de NeonGrid.profile y
+NeonGrid.colorscheme, y va cambiando por D-Bus (Session.setProfile) el perfil de las sesiones que usan NeonGrid.
+Konsole solo lee los perfiles al arrancar: las ventanas abiertas antes de generarlos no cambian hasta reabrirlas.
+    neongrid-rgb            genera los perfiles de Konsole si faltan y anima
+    neongrid-rgb --generar  solo (re)genera los perfiles de Konsole
+    neongrid-rgb --restaurar  deja el cursor NeonGrid y el acento rojo (lo usa ExecStopPost)
+"""
+import colorsys, os, re, signal, subprocess, sys, time
+from pathlib import Path
+
+K = Path.home() / ".local/share/konsole"
+PERIODO = 20.0
+PASOS = 36                     # 10° de tono por paso, un cambio cada 0,56 s
+ROJO = (255, 31, 38)
+BASE = "NeonGrid"
+PREFIJO = "NeonGrid RGB "
+REVISA = 3.0                   # segundos entre búsquedas de ventanas y sesiones nuevas
+CADA_ACENTO = 4                # el acento de KDE cambia cada 4 pasos (9 tonos por vuelta, cada 2,2 s)
+CURSOR = "NeonGrid-RGB-%02d"
+# Acento de KDE y puntero animados: APAGADOS (2026-11-23). Cada cambio es un aviso global (KGlobalSettings y
+# SettingChanged del portal) que obliga a todas las apps, Firefox incluido, a repintar: daba tirones en la
+# interfaz y en los vídeos. Con False se quedan fijos en el rojo de neon-grid.
+ACENTO_RGB = False
+PUNTERO_RGB = False
+
+
+def tono(i):
+    h0, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in ROJO))
+    return tuple(round(c * 255) for c in colorsys.hsv_to_rgb(i / PASOS, s, v))
+
+
+def tono_rgb(i):
+    return "%d,%d,%d" % tono(i)
+
+
+def cursor(nombre):
+    subprocess.run(["kwriteconfig6", "--file", "kcminputrc", "--group", "Mouse", "--key", "cursorTheme", nombre])
+    # misma señal que manda Plasma al cambiar el cursor (5 = CursorChanged); KWin vuelve a leer el tema
+    subprocess.run(["dbus-send", "--session", "--type=signal", "/KGlobalSettings",
+                    "org.kde.KGlobalSettings.notifyChange", "int32:5", "int32:0"])
+
+
+def acento(hexa):
+    # sin pantalla: el servicio puede arrancar antes de que la sesión exporte WAYLAND_DISPLAY (antes se colgaba cada vez)
+    subprocess.run(["plasma-apply-colorscheme", "--accent-color", hexa], capture_output=True, timeout=10,
+                   env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+
+
+def restaurar(*_):
+    cursor("NeonGrid")
+    acento("#%02X%02X%02X" % ROJO)
+    sys.exit(0)
+
+
+def generar():
+    esquema = (K / f"{BASE}.colorscheme").read_text()
+    perfil = (K / f"{BASE}.profile").read_text()
+    rojo = "%d,%d,%d" % ROJO
+    for i in range(PASOS):
+        c = tono_rgb(i)
+        nombre = f"NeonGridRGB{i:02d}"
+        e = esquema.replace(rojo, c)
+        e = re.sub(r"(?m)^Description=.*$", f"Description=NeonGrid RGB {i:02d}", e)
+        (K / f"{nombre}.colorscheme").write_text(e)
+        p = perfil.replace(rojo, c).replace(f"ColorScheme={BASE}\n", f"ColorScheme={nombre}\n")
+        p = re.sub(r"(?m)^Name=.*$", f"Name={PREFIJO}{i:02d}\nHidden=true", p)
+        (K / f"{nombre}.profile").write_text(p)
+
+
+def busctl(*args):
+    r = subprocess.run(["busctl", "--user", *args], capture_output=True, text=True, timeout=3)
+    return r.stdout
+
+
+def sesiones():
+    """[(servicio, ruta)] de todas las sesiones de todas las Konsole abiertas."""
+    salida = []
+    for l in busctl("list", "--no-legend", "--acquired").splitlines():
+        servicio = l.split()[0] if l.split() else ""
+        if servicio.startswith("org.kde.konsole-"):
+            for ruta in busctl("tree", "--list", servicio).split():
+                if re.fullmatch(r"/Sessions/\d+", ruta):
+                    salida.append((servicio, ruta))
+    return salida
+
+
+def perfil(servicio, ruta):
+    s = busctl("call", servicio, ruta, "org.kde.konsole.Session", "profile").strip()
+    return s[3:-1] if s.startswith('s "') else ""
+
+
+def main():
+    if "--restaurar" in sys.argv:
+        restaurar()
+    signal.signal(signal.SIGTERM, restaurar)
+    if not all((K / f"NeonGridRGB{i:02d}.profile").is_file() for i in range(PASOS)) or "--generar" in sys.argv:
+        generar()
+        if "--generar" in sys.argv:
+            return
+    if not (ACENTO_RGB and PUNTERO_RGB):
+        if not PUNTERO_RGB:
+            cursor("NeonGrid")
+        if not ACENTO_RGB:
+            acento("#%02X%02X%02X" % ROJO)
+    nuestras, ultimo, paso_previo, acento_previo = [], 0.0, -1, -1
+    while True:
+        ahora = time.time()
+        if time.monotonic() - ultimo > REVISA:
+            ultimo = time.monotonic()
+            # solo las sesiones con el perfil NeonGrid o uno de los nuestros (no se tocan otros perfiles);
+            # las abiertas con «konsole --profile» devuelven el nombre vacío hasta que se les cambia el perfil
+            nuestras = [(s, r) for s, r in sesiones() if (p := perfil(s, r)) in (BASE, "") or p.startswith(PREFIJO)]
+            paso_previo = -1
+        paso = int((ahora % PERIODO) / PERIODO * PASOS)
+        if paso != paso_previo:
+            if ACENTO_RGB and paso // CADA_ACENTO != acento_previo:
+                acento_previo = paso // CADA_ACENTO
+                acento("#%02X%02X%02X" % tono(acento_previo * CADA_ACENTO))
+            paso_previo = paso
+            if PUNTERO_RGB:
+                cursor(CURSOR % paso)
+            for s, r in nuestras:
+                # Konsole aplica los colores y responde AccessDenied por la parte sensible del perfil (el comando): es normal
+                subprocess.run(["busctl", "--user", "call", s, r, "org.kde.konsole.Session", "setProfile", "s",
+                                f"{PREFIJO}{paso:02d}"], capture_output=True, timeout=3)
+        siguiente = (int(time.time() / (PERIODO / PASOS)) + 1) * (PERIODO / PASOS)
+        time.sleep(max(0.05, siguiente - time.time()))
+
+
+if __name__ == "__main__":
+    main()

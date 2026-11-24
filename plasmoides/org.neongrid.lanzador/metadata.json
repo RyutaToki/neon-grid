@@ -1,0 +1,10 @@
+{
+  "KPlugin": {
+    "Id": "org.neongrid.lanzador", "Name": "ESTACIÓN · Menú TODAS", "Description": "Menú de aplicaciones con buscador y categorías", "Icon": "applications-all",
+    "Category": "Application Launchers", "License": "GPL-3.0", "Version": "1.0",
+    "Authors": [{"Name": "neon-grid"}]
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0",
+  "X-Plasma-Provides": ["org.kde.plasma.launchermenu"]
+}

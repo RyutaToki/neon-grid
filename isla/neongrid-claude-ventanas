@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+# ESTACIÓN · Isla: salta a la siguiente ventana de terminal que tenga Claude Code abierto (botón VENTANAS).
+# Busca los procesos `claude` (salvo el de la isla, que no cuelga de ninguna terminal), sube hasta su
+# terminal y pide a KWin (script temporal por D-Bus) que active la siguiente de esas ventanas.
+# Imprime el número de ventanas encontradas.
+import json, os, subprocess, tempfile
+
+TERMINALES = {"konsole", "yakuake", "kitty", "alacritty", "foot", "wezterm-gui", "ghostty",
+              "gnome-terminal-", "xterm", "tilix", "terminator", "ptyxis"}
+
+
+def comm(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def padre(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def pids_terminales():
+    res = set()
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or comm(d) != "claude":
+            continue
+        p = padre(int(d))
+        while p > 1:
+            if comm(p) in TERMINALES:
+                res.add(p)
+                break
+            p = padre(p)
+    return sorted(res)
+
+
+SCRIPT = """
+const pids = %s;
+const cands = workspace.windowList().filter(w => w.normalWindow && pids.indexOf(w.pid) >= 0);
+cands.sort((a, b) => (a.internalId < b.internalId ? -1 : a.internalId > b.internalId ? 1 : 0));
+if (cands.length > 0) {
+    let i = cands.indexOf(workspace.activeWindow);
+    const w = cands[(i + 1) %% cands.length];
+    if (w.minimized) w.minimized = false;
+    workspace.activeWindow = w;
+}
+"""
+
+
+def qdbus(*a):
+    return subprocess.run(["qdbus6", "org.kde.KWin", *a], capture_output=True, text=True, timeout=5).stdout.strip()
+
+
+def main():
+    pids = pids_terminales()
+    print(len(pids))
+    if not pids:
+        return
+    nombre = "neongrid-claude-ventanas"
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(SCRIPT % json.dumps(pids))
+        ruta = f.name
+    try:
+        qdbus("/Scripting", "org.kde.kwin.Scripting.unloadScript", nombre)
+        sid = qdbus("/Scripting", "org.kde.kwin.Scripting.loadScript", ruta, nombre)
+        if sid.lstrip("-").isdigit() and int(sid) >= 0:
+            qdbus(f"/Scripting/Script{sid}", "org.kde.kwin.Script.run")
+        qdbus("/Scripting", "org.kde.kwin.Scripting.unloadScript", nombre)
+    finally:
+        os.unlink(ruta)
+
+
+if __name__ == "__main__":
+    main()

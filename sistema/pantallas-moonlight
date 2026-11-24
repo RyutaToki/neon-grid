@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Oscurece las pantallas mientras haya una conexión de Moonlight y las recupera al terminar.
+
+DP-2 es el monitor que captura Sunshine (`output_name = DP-2`): debe seguir recibiendo señal, así que solo se le baja
+el brillo y el contraste. DP-1 sí se apaga, desactivando su salida.
+No usar el apagado DPMS (la transmisión cae a 0 Mb/s) ni el modo de energía DDC D6=05
+(el monitor se desconecta del sistema y solo vuelve con su botón físico).
+
+Modos, elegidos desde el dock con `pantallas-moonlight --modo trabajo|remoto`:
+  trabajo: enciende todo ya; las conexiones de Moonlight no oscurecen nada.
+  remoto:  oscurece ya y también en cada conexión. Si nadie se conecta en ESPERA_CLIENTE,
+           o al desconectarse el cliente, las pantallas vuelven solas para no quedarse a oscuras.
+"""
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SERVICIO = "app-dev.lizardbyte.app.Sunshine.service"
+SERIE_CAPTURADO = "CE4H516200436"  # DP-2
+SALIDA_APAGADA = "DP-1"
+ESPERA_RECONEXION = 3  # segundos: un corte breve no debe encender las pantallas
+ESPERA_CLIENTE = 300  # segundos en modo remoto sin ningún cliente antes de recuperar las pantallas
+ESTADO = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "pantallas-moonlight.json"
+MODO = ESTADO.with_name("pantallas-modo")
+# Mientras haya cliente (en cualquier modo): DP-2 a 60 Hz para que los juegos con V-Sync vayan a 60 fps,
+# acompasados con el stream y sin saturar la GPU que también codifica; y perfil de energía de rendimiento.
+ESTADO_STREAM = ESTADO.with_name("pantallas-moonlight-stream.json")
+MODO_STREAM = "2560x1440@60"
+
+
+def modo_actual(salida):
+    try:
+        datos = json.loads(ejecutar("kscreen-doctor", "-j").stdout)
+    except (json.JSONDecodeError, subprocess.TimeoutExpired):
+        return None
+    for o in datos.get("outputs", []):
+        if o["name"] == salida:
+            for m in o["modes"]:
+                if m["id"] == o.get("currentModeId"):
+                    return f'{m["size"]["width"]}x{m["size"]["height"]}@{round(m["refreshRate"])}'
+    return None
+
+
+def preparar_stream():
+    if not ESTADO_STREAM.exists():
+        modo = modo_actual("DP-2")
+        if modo is None:
+            print("Sin modo de DP-2: no se prepara el stream", flush=True)
+            return
+        perfil = ejecutar("powerprofilesctl", "get").stdout.strip()
+        ESTADO_STREAM.parent.mkdir(parents=True, exist_ok=True)
+        ESTADO_STREAM.write_text(json.dumps({"modo": modo, "perfil": perfil}))
+    ejecutar("kscreen-doctor", f"output.DP-2.mode.{MODO_STREAM}")
+    ejecutar("powerprofilesctl", "set", "performance")
+    print(f"Stream: DP-2 a {MODO_STREAM}, perfil performance", flush=True)
+
+
+def terminar_stream():
+    if not ESTADO_STREAM.exists():
+        return
+    valores = json.loads(ESTADO_STREAM.read_text())
+    ejecutar("kscreen-doctor", f'output.DP-2.mode.{valores["modo"]}')
+    if valores.get("perfil"):
+        ejecutar("powerprofilesctl", "set", valores["perfil"])
+    if modo_actual("DP-2") == valores["modo"]:
+        ESTADO_STREAM.unlink()  # si no, se reintenta en la siguiente desconexión o arranque
+    print(f'Stream terminado: DP-2 a {valores["modo"]}, perfil {valores.get("perfil")}', flush=True)
+
+
+def ejecutar(*orden):
+    return subprocess.run(orden, capture_output=True, text=True, timeout=30)
+
+
+def leer_vcp(codigo):
+    for _ in range(3):
+        partes = ejecutar("ddcutil", "--sn", SERIE_CAPTURADO, "getvcp", codigo, "--terse").stdout.split()
+        if len(partes) >= 4 and partes[3].isdigit():
+            return int(partes[3])
+        time.sleep(1)
+    return None
+
+
+def poner_vcp(codigo, valor):
+    for _ in range(3):
+        if ejecutar("ddcutil", "--sn", SERIE_CAPTURADO, "setvcp", codigo, str(valor), "--noverify").returncode == 0:
+            return True
+        time.sleep(1)
+    print(f"No se pudo poner VCP {codigo}={valor}", flush=True)
+    return False
+
+
+def oscurecer():
+    # Nunca se sobrescribe un estado guardado: tras un fallo, los valores leídos ahora serían 0.
+    if not ESTADO.exists():
+        brillo, contraste = leer_vcp("10"), leer_vcp("12")
+        if brillo is None or contraste is None:
+            print("Sin lectura de brillo o contraste: no se oscurece", flush=True)
+            return
+        ESTADO.parent.mkdir(parents=True, exist_ok=True)
+        ESTADO.write_text(json.dumps({"brillo": brillo, "contraste": contraste}))
+    ejecutar("kscreen-doctor", f"output.{SALIDA_APAGADA}.disable")
+    poner_vcp("10", 0)
+    poner_vcp("12", 0)
+    print("Pantallas oscurecidas", flush=True)
+
+
+def salida_encendida():
+    return any(f.read_text().strip() == "enabled" for f in Path("/sys/class/drm").glob(f"card*-{SALIDA_APAGADA}/enabled"))
+
+
+def esperar_salida():
+    for _ in range(6):
+        if salida_encendida():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def encender_salida():
+    if salida_encendida():
+        return True
+    ejecutar("kscreen-doctor", f"output.{SALIDA_APAGADA}.enable")
+    if esperar_salida():
+        return True
+    # A veces el driver rechaza el formato de color de la preferencia de eficiencia.
+    ejecutar("kscreen-doctor", f"output.{SALIDA_APAGADA}.colorPowerTradeoff.preferAccuracy", f"output.{SALIDA_APAGADA}.enable")
+    if esperar_salida():
+        return True
+    print(f"No se pudo encender {SALIDA_APAGADA}", flush=True)
+    return False
+
+
+def recuperar(forzar=False):
+    if not ESTADO.exists():
+        if forzar:
+            encender_salida()
+        return
+    valores = json.loads(ESTADO.read_text())
+    bien = poner_vcp("10", valores["brillo"]) and poner_vcp("12", valores["contraste"])
+    bien = encender_salida() and bien  # se conserva el estado para reintentar si algo falla
+    if bien:
+        ESTADO.unlink()
+    print("Pantallas recuperadas", flush=True)
+
+
+def leer_modo():
+    try:
+        return MODO.read_text().strip(), MODO.stat().st_mtime_ns
+    except OSError:
+        return "trabajo", 0  # sin elegir: trabajo es el modo por defecto (2026-11-23)
+
+
+def elegir_modo(modo):
+    if modo not in ("trabajo", "remoto"):
+        raise SystemExit("Uso: pantallas-moonlight --modo trabajo|remoto")
+    MODO.parent.mkdir(parents=True, exist_ok=True)
+    temporal = MODO.with_suffix(".tmp")
+    temporal.write_text(modo + "\n")
+    temporal.replace(MODO)
+    if modo == "remoto":
+        # Sunshine ya no arranca con la sesión (2026-11-23): el botón MODO REMOTO lo enciende
+        ejecutar("systemctl", "--user", "start", "--no-block", SERVICIO)
+    else:
+        # volver a trabajo (pulsar otra vez MODO REMOTO) apaga lo que encendió el modo remoto
+        ejecutar("systemctl", "--user", "stop", "--no-block", SERVICIO)
+
+
+def sunshine_activo():
+    return ejecutar("systemctl", "--user", "is-active", SERVICIO).stdout.strip() == "active"
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # para que se ejecute el finally
+    recuperar()  # por si el servicio o el PC se cayeron con las pantallas oscurecidas
+    terminar_stream()
+    if not sunshine_activo():
+        elegir_modo("trabajo")  # al iniciar sesión se empieza en trabajo; si Sunshine corre es un reinicio del servicio
+    modo, marca_modo = leer_modo()
+    limite_cliente = None
+    registro = subprocess.Popen(
+        ["journalctl", "--user", "-u", SERVICIO, "-f", "-n0", "-o", "cat"],
+        stdout=subprocess.PIPE, bufsize=0,
+    )
+    conectado = False
+    recuperar_en = None
+    resto = b""
+    ultima_revision = time.monotonic()
+    try:
+        while True:
+            listo, _, _ = select.select([registro.stdout], [], [], 1)
+            if listo:
+                datos = os.read(registro.stdout.fileno(), 65536)
+                if not datos:
+                    raise SystemExit("journalctl ha terminado")
+                resto += datos
+                *lineas, resto = resto.split(b"\n")
+                for linea in lineas:
+                    if b"CLIENT CONNECTED" in linea:
+                        recuperar_en = None
+                        limite_cliente = None
+                        if not conectado:
+                            conectado = True
+                            preparar_stream()
+                            if modo == "remoto":
+                                oscurecer()
+                    elif b"CLIENT DISCONNECTED" in linea and conectado:
+                        recuperar_en = time.monotonic() + ESPERA_RECONEXION
+            ahora = time.monotonic()
+            nuevo, marca = leer_modo()
+            if marca != marca_modo:
+                modo, marca_modo = nuevo, marca
+                print(f"Modo {modo}", flush=True)
+                recuperar_en = limite_cliente = None
+                if modo == "trabajo":
+                    recuperar(forzar=True)
+                else:
+                    oscurecer()
+                    if not conectado:
+                        limite_cliente = ahora + ESPERA_CLIENTE
+            if limite_cliente is not None and ahora >= limite_cliente:
+                limite_cliente = None
+                print("Modo remoto sin clientes: se recuperan las pantallas", flush=True)
+                recuperar()
+            # Si Sunshine cae no escribe la desconexión: las pantallas no pueden quedarse a oscuras.
+            if conectado and ahora - ultima_revision > 10:
+                ultima_revision = ahora
+                if not sunshine_activo():
+                    recuperar_en = ahora
+            if recuperar_en is not None and ahora >= recuperar_en:
+                recuperar_en = None
+                conectado = False
+                terminar_stream()
+                recuperar()
+    finally:
+        registro.terminate()
+        terminar_stream()
+        recuperar()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--modo":
+        elegir_modo(sys.argv[2])
+    else:
+        main()

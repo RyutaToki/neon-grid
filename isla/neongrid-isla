@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+# ESTACIÓN · Isla: puente entre la isla dinámica del panel superior y Claude Code.
+# Mantiene un único `claude -p` en modo stream-json (entrada y salida) dentro de ~/claude, traduce su salida
+# a una lista de mensajes y la sirve por HTTP solo en 127.0.0.1, con un token que exige cada petición.
+# La isla (widget org.neongrid.isla) hace sondeo largo a /eventos y manda órdenes por POST.
+import json, os, re, secrets, shutil, signal, subprocess, threading, time, uuid
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+PUERTO = 47821
+CASA = os.path.expanduser("~")
+CARPETA = os.path.join(CASA, "claude")
+ESTADO = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(CASA, ".local/state")), "neongrid-isla")
+CLAUDE = shutil.which("claude") or os.path.join(CASA, ".local/bin/claude")
+MAX_MENSAJES = 400
+MAX_OPS = 4000
+INDICACION = ("Te están usando desde la isla dinámica del panel superior de ESTACIÓN (el escritorio KDE del usuario), "
+              "no desde una terminal. Las respuestas se leen en un panel pequeño: sé breve y usa Markdown sencillo.")
+
+os.makedirs(ESTADO, mode=0o700, exist_ok=True)
+F_TOKEN = os.path.join(ESTADO, "token")
+F_SESION = os.path.join(ESTADO, "sesion")
+F_HISTORIAL = os.path.join(ESTADO, "historial.json")   # formato antiguo (una sola conversación), se migra
+D_CONV = os.path.join(ESTADO, "conversaciones")        # una conversación por archivo: <id>.json
+F_ACTIVA = os.path.join(ESTADO, "activa")
+os.makedirs(D_CONV, mode=0o700, exist_ok=True)
+
+
+def leer(ruta, defecto=""):
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return defecto
+
+
+def escribir(ruta, texto, modo=0o600):
+    tmp = ruta + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, modo)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(texto)
+    os.replace(tmp, ruta)
+
+
+def ruta_conv(cid):
+    return os.path.join(D_CONV, cid + ".json")
+
+
+def cid_valido(cid):
+    return isinstance(cid, str) and re.fullmatch(r"[0-9a-z-]{1,40}", cid) is not None
+
+
+def nuevo_cid():
+    return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+
+
+def leer_conv(cid):
+    try:
+        h = json.loads(leer(ruta_conv(cid), "{}") or "{}")
+        return h if isinstance(h, dict) else {}
+    except ValueError:
+        return {}
+
+
+TOKEN = secrets.token_hex(24)
+escribir(F_TOKEN, TOKEN)
+
+
+def corto(s, n=300):
+    s = str(s).replace(CASA, "~")
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def resumen_herramienta(nombre, e):
+    """(texto legible, detalle en mono) de una llamada a herramienta."""
+    e = e if isinstance(e, dict) else {}
+    desc = e.get("description") if isinstance(e.get("description"), str) else ""
+    for k in ("command", "file_path", "notebook_path", "pattern", "url", "query", "path", "skill", "prompt"):
+        v = e.get(k)
+        if isinstance(v, str) and v:
+            return corto(desc or v, 200), corto(v, 600)
+    if nombre == "AskUserQuestion":
+        qs = e.get("questions") or []
+        return corto(qs[0].get("question", "") if qs else "Pregunta", 200), ""
+    if nombre == "TodoWrite":
+        return "Lista de tareas", ""
+    return corto(desc or nombre, 200), corto(json.dumps(e, ensure_ascii=False), 400) if e else ""
+
+
+def texto_resultado(c):
+    if isinstance(c, list):
+        partes = []
+        for b in c:
+            if isinstance(b, dict) and b.get("type") == "text":
+                partes.append(b.get("text", ""))
+            elif isinstance(b, dict) and b.get("type") == "image":
+                partes.append("[imagen]")
+        c = "\n".join(partes)
+    return corto(c or "", 1500)
+
+
+class Estado:
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.mensajes = []
+        self.ops = []          # (versión, op)
+        self.version = 0
+        self.sig_id = 1
+        self.fase = "reposo"   # reposo | pensando | escribiendo | herramienta | permiso
+        self.detalle = ""
+        self.ultimo = ""       # comienzo de la última respuesta, para la actividad en vivo
+        self.sesion = ""
+        self.titulo = ""
+        self.fecha = time.time()
+        self.coste = 0.0
+        self.proc = None
+        self.lock_proc = threading.Lock()
+        self.pendientes = {}   # request_id -> input de la herramienta
+        self.textos = {}       # índice de bloque de texto en el mensaje en curso -> id de mensaje
+        self.herr = {}         # tool_use_id -> id de mensaje
+        self.msg_actual = ""
+        self.cid = leer(F_ACTIVA)
+        if cid_valido(self.cid) and os.path.exists(ruta_conv(self.cid)):
+            self.poner_conv(leer_conv(self.cid))
+        else:
+            # Primera vez: la conversación del formato antiguo pasa a ser la primera de la lista.
+            self.cid = nuevo_cid()
+            try:
+                h = json.loads(leer(F_HISTORIAL, "{}") or "{}")
+            except ValueError:
+                h = {}
+            h["sesion"] = leer(F_SESION)
+            primero = next((m.get("texto", "") for m in h.get("mensajes", []) if m.get("tipo") == "usuario"), "")
+            h["titulo"] = corto(primero.strip().split("\n")[0], 70) if primero else ""
+            self.poner_conv(h)
+            self.guardar()
+
+    def poner_conv(self, h):
+        """Carga en memoria una conversación guardada (o vacía)."""
+        try:
+            self.mensajes = list(h.get("mensajes", []))[-MAX_MENSAJES:]
+            for m in self.mensajes:
+                if m.get("estado") in ("en curso", "pendiente"):
+                    m["estado"] = "cortado"
+            self.sig_id = max([m["id"] for m in self.mensajes] + [0]) + 1
+            self.coste = float(h.get("coste", 0))
+        except (ValueError, KeyError, TypeError):
+            self.mensajes, self.sig_id, self.coste = [], 1, 0.0
+        self.sesion = str(h.get("sesion", "") or "")
+        self.titulo = str(h.get("titulo", "") or "")
+        self.fecha = float(h.get("fecha", 0) or time.time())
+        self.ultimo = ""
+        self.pendientes.clear()
+        self.textos, self.herr = {}, {}
+        self.fase, self.detalle = "reposo", ""
+
+    # ---- registro de cambios (siempre con self.cv tomado) ----
+    def _op(self, op):
+        self.version += 1
+        self.ops.append((self.version, op))
+        if len(self.ops) > MAX_OPS:
+            del self.ops[: len(self.ops) - MAX_OPS]
+        self.cv.notify_all()
+
+    def nuevo(self, tipo, **campos):
+        m = {"id": self.sig_id, "tipo": tipo, "texto": "", "detalle": "", "estado": "", "nombre": "",
+             "rid": "", "extra": ""}
+        m.update(campos)
+        self.sig_id += 1
+        self.mensajes.append(m)
+        if len(self.mensajes) > MAX_MENSAJES:
+            del self.mensajes[0]
+        self._op({"op": "nuevo", "m": dict(m)})
+        return m["id"]
+
+    def act(self, mid, **campos):
+        for m in reversed(self.mensajes):
+            if m["id"] == mid:
+                m.update(campos)
+                self._op({"op": "act", "id": mid, "c": campos})
+                return
+
+    def msg(self, mid):
+        for m in reversed(self.mensajes):
+            if m["id"] == mid:
+                return m
+        return None
+
+    def poner_fase(self, fase, detalle=""):
+        if fase != self.fase or detalle != self.detalle:
+            self.fase, self.detalle = fase, detalle
+            self._op({"op": "estado", "e": self.resumen_estado()})
+
+    def resumen_estado(self):
+        return {"fase": self.fase, "detalle": self.detalle, "ultimo": self.ultimo, "sesion": self.sesion,
+                "cid": self.cid, "titulo": self.titulo, "coste": round(self.coste, 4), "vivo": self.proc is not None and self.proc.poll() is None}
+
+    def guardar(self):
+        if self.mensajes or self.sesion:
+            escribir(ruta_conv(self.cid), json.dumps({"id": self.cid, "titulo": self.titulo, "sesion": self.sesion,
+                                                      "fecha": self.fecha, "coste": self.coste,
+                                                      "mensajes": self.mensajes}, ensure_ascii=False))
+        escribir(F_ACTIVA, self.cid)
+
+    def listar(self):
+        res = {}
+        for f in os.listdir(D_CONV):
+            if not f.endswith(".json") or not cid_valido(f[:-5]):
+                continue
+            h = leer_conv(f[:-5])
+            res[f[:-5]] = {"id": f[:-5], "titulo": h.get("titulo") or "Sin título", "fecha": h.get("fecha", 0),
+                           "n": sum(1 for m in h.get("mensajes", []) if m.get("tipo") == "usuario")}
+        res[self.cid] = {"id": self.cid, "titulo": self.titulo or "Conversación nueva", "fecha": self.fecha,
+                         "n": sum(1 for m in self.mensajes if m.get("tipo") == "usuario")}
+        lista = sorted(res.values(), key=lambda c: c["fecha"], reverse=True)
+        for c in lista:
+            c["activa"] = c["id"] == self.cid
+        return {"activa": self.cid, "trabajando": self.fase != "reposo", "conversaciones": lista}
+
+    def foto(self):
+        return {"v": self.version, "reset": True, "mensajes": self.mensajes, "estado": self.resumen_estado()}
+
+    def desde(self, v):
+        if v <= 0 or v > self.version or (self.ops and v < self.ops[0][0] - 1):
+            return self.foto()
+        sal = []
+        for ver, op in self.ops:
+            if ver <= v:
+                continue
+            # Junta las actualizaciones seguidas del mismo mensaje (el texto llega a trozos).
+            if op["op"] == "act" and sal and sal[-1]["op"] == "act" and sal[-1]["id"] == op["id"]:
+                sal[-1] = {"op": "act", "id": op["id"], "c": {**sal[-1]["c"], **op["c"]}}
+            elif op["op"] == "estado" and sal and sal[-1]["op"] == "estado":
+                sal[-1] = op
+            else:
+                sal.append(op)
+        return {"v": self.version, "ops": sal}
+
+
+E = Estado()
+
+
+# ---------------- proceso de Claude Code ----------------
+def escribir_claude(obj):
+    with E.lock_proc:
+        p = E.proc
+        if p is None or p.poll() is not None:
+            return False
+        try:
+            p.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            p.stdin.flush()
+            return True
+        except (BrokenPipeError, OSError):
+            return False
+
+
+def arrancar():
+    """Arranca claude si no está vivo. Se llama con E.cv tomado."""
+    if E.proc is not None and E.proc.poll() is None:
+        return
+    args = [CLAUDE, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--include-partial-messages", "--permission-mode", "auto", "--permission-prompt-tool", "stdio",
+            "--append-system-prompt", INDICACION]
+    if E.sesion:
+        args += ["--resume", E.sesion]
+    entorno = dict(os.environ)
+    entorno["PATH"] = os.path.join(CASA, ".local/bin") + ":" + entorno.get("PATH", "/usr/bin:/bin")
+    registro = open(os.path.join(ESTADO, "claude.log"), "ab")
+    with E.lock_proc:
+        E.proc = subprocess.Popen(args, cwd=CARPETA, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=registro, text=True, encoding="utf-8", bufsize=1, env=entorno,
+                                  start_new_session=True)
+    registro.close()
+    escribir_claude({"type": "control_request", "request_id": "ini-" + uuid.uuid4().hex[:8],
+                     "request": {"subtype": "initialize"}})
+    threading.Thread(target=lector, args=(E.proc,), daemon=True).start()
+
+
+def matar():
+    with E.lock_proc:
+        p, E.proc = E.proc, None
+    if p and p.poll() is None:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+            p.wait(timeout=5)
+        except (ProcessLookupError, subprocess.TimeoutExpired, PermissionError):
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+def lector(p):
+    for linea in p.stdout:
+        try:
+            o = json.loads(linea)
+        except ValueError:
+            continue
+        try:
+            with E.cv:
+                tratar(o)
+        except Exception as ex:  # una línea rara no debe tumbar el lector
+            with E.cv:
+                E.nuevo("aviso", texto="Error interno de la isla: " + corto(ex, 200))
+    with E.cv:
+        if E.proc is p:
+            E.proc = None
+            if E.fase != "reposo":
+                E.nuevo("aviso", texto="Claude Code se ha cerrado (" + str(p.poll()) + ").")
+            cerrar_pendientes("cortado")
+            E.poner_fase("reposo")
+            E._op({"op": "estado", "e": E.resumen_estado()})
+            E.guardar()
+
+
+def cerrar_pendientes(estado):
+    for m in E.mensajes:
+        if m["tipo"] == "permiso" and m["estado"] == "pendiente":
+            E.act(m["id"], estado=estado)
+        if m["tipo"] == "herramienta" and m["estado"] == "en curso":
+            E.act(m["id"], estado=estado)
+    E.pendientes.clear()
+
+
+def tratar(o):
+    t = o.get("type")
+    if o.get("parent_tool_use_id"):
+        # Mensajes internos de un subagente: solo se refleja que sigue trabajando.
+        if t == "assistant":
+            for b in o.get("message", {}).get("content", []):
+                if b.get("type") == "tool_use":
+                    E.poner_fase("herramienta", "Subagente · " + b.get("name", ""))
+        return
+    if t == "system":
+        st = o.get("subtype")
+        if st == "init":
+            sid = o.get("session_id", "")
+            if sid and sid != E.sesion:
+                E.sesion = sid
+                E.guardar()
+                E._op({"op": "estado", "e": E.resumen_estado()})
+        elif st == "permission_denied":
+            mid = E.herr.get(o.get("tool_use_id", ""))
+            if mid:
+                E.act(mid, estado="denegado")
+        elif st == "compact_boundary":
+            E.nuevo("aviso", texto="Conversación compactada")
+        return
+    if t == "stream_event":
+        ev = o.get("event", {})
+        et = ev.get("type")
+        if et == "message_start":
+            E.msg_actual = ev.get("message", {}).get("id", "")
+            E.textos = {}
+            E.poner_fase("pensando")
+        elif et == "content_block_start":
+            b = ev.get("content_block", {})
+            if b.get("type") == "text":
+                E.textos[ev.get("index")] = E.nuevo("claude", estado="en curso")
+                E.poner_fase("escribiendo")
+            elif b.get("type") == "tool_use":
+                nombre = b.get("name", "")
+                E.herr[b.get("id", "")] = E.nuevo("herramienta", nombre=nombre, estado="en curso", rid=b.get("id", ""))
+                E.poner_fase("herramienta", nombre)
+            elif b.get("type") in ("thinking", "redacted_thinking"):
+                E.poner_fase("pensando")
+        elif et == "content_block_delta":
+            d = ev.get("delta", {})
+            if d.get("type") == "text_delta":
+                mid = E.textos.get(ev.get("index"))
+                m = E.msg(mid) if mid else None
+                if m is not None:
+                    E.act(mid, texto=m["texto"] + d.get("text", ""))
+        elif et == "content_block_stop":
+            mid = E.textos.get(ev.get("index"))
+            if mid:
+                E.act(mid, estado="")
+        return
+    if t == "assistant":
+        msg = o.get("message", {})
+        for b in msg.get("content", []):
+            if b.get("type") == "tool_use":
+                nombre = b.get("name", "")
+                texto, detalle = resumen_herramienta(nombre, b.get("input"))
+                mid = E.herr.get(b.get("id", ""))
+                if mid is None:
+                    mid = E.nuevo("herramienta", nombre=nombre, estado="en curso", rid=b.get("id", ""))
+                    E.herr[b.get("id", "")] = mid
+                E.act(mid, texto=texto, detalle=detalle)
+                E.poner_fase("herramienta", nombre + " · " + texto)
+            elif b.get("type") == "text" and b.get("text"):
+                # Si no llegaron trozos (o faltan), el mensaje completo manda.
+                ya = [E.msg(i) for i in E.textos.values()]
+                hecho = any(m is not None and m["texto"] == b["text"] for m in ya)
+                if not hecho:
+                    sin_terminar = [m for m in ya if m is not None and b["text"].startswith(m["texto"])]
+                    if sin_terminar:
+                        E.act(sin_terminar[0]["id"], texto=b["text"], estado="")
+                    else:
+                        E.nuevo("claude", texto=b["text"])
+                E.ultimo = corto(b["text"].strip().split("\n")[0], 160)
+        return
+    if t == "user":
+        c = o.get("message", {}).get("content")
+        if isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    mid = E.herr.get(b.get("tool_use_id", ""))
+                    m = E.msg(mid) if mid else None
+                    if m is not None:
+                        est = "error" if b.get("is_error") else "ok"
+                        if m["estado"] == "denegado":
+                            est = "denegado"
+                        E.act(mid, estado=est, extra=texto_resultado(b.get("content")))
+        E.poner_fase("pensando")
+        return
+    if t == "control_request":
+        req = o.get("request", {})
+        rid = o.get("request_id", "")
+        if req.get("subtype") == "can_use_tool":
+            nombre = req.get("tool_name", "")
+            entrada = req.get("input", {})
+            texto, detalle = resumen_herramienta(nombre, entrada)
+            E.pendientes[rid] = {"input": entrada, "sugerencias": req.get("permission_suggestions") or []}
+            extra = ""
+            if nombre == "AskUserQuestion":
+                extra = json.dumps(entrada.get("questions", []), ensure_ascii=False)
+            E.nuevo("permiso", nombre=nombre, texto=req.get("description") or texto, detalle=detalle,
+                    estado="pendiente", rid=rid, extra=extra)
+            E.poner_fase("permiso", nombre)
+        else:
+            escribir_claude({"type": "control_response", "response": {
+                "subtype": "error", "request_id": rid, "error": "La isla no admite " + str(req.get("subtype"))}})
+        return
+    if t == "result":
+        for mid in list(E.textos.values()):
+            m = E.msg(mid)
+            if m and m["estado"] == "en curso":
+                E.act(mid, estado="")
+        E.coste += float(o.get("total_cost_usd") or 0)
+        if o.get("is_error") and o.get("subtype") != "success":
+            E.nuevo("aviso", texto="Error: " + corto(o.get("result") or o.get("subtype"), 300))
+        E.textos = {}
+        E.herr = {k: v for k, v in E.herr.items() if (E.msg(v) or {}).get("estado") == "en curso"}
+        E.poner_fase("reposo")
+        E._op({"op": "estado", "e": dict(E.resumen_estado(), terminado=True)})
+        E.guardar()
+        return
+
+
+# ---------------- órdenes ----------------
+def orden_enviar(d):
+    texto = str(d.get("texto", "")).strip()
+    if not texto:
+        return {"ok": False}
+    with E.cv:
+        E.nuevo("usuario", texto=texto)
+        E.ultimo = ""
+        E.fecha = time.time()
+        if not E.titulo:
+            E.titulo = corto(texto.split("\n")[0], 70)
+        arrancar()
+        E.poner_fase("pensando")
+    ok = escribir_claude({"type": "user", "message": {"role": "user", "content": texto}})
+    if not ok:
+        with E.cv:
+            E.nuevo("aviso", texto="No se pudo hablar con Claude Code. Mira " + corto(os.path.join(ESTADO, "claude.log")))
+            E.poner_fase("reposo")
+    return {"ok": ok}
+
+
+def orden_permiso(d):
+    rid = str(d.get("rid", ""))
+    decision = d.get("decision", "denegar")
+    with E.cv:
+        p = E.pendientes.pop(rid, None)
+        if p is None:
+            return {"ok": False}
+        if decision in ("permitir", "siempre"):
+            entrada = dict(p["input"])
+            if d.get("respuestas"):
+                entrada["answers"] = d["respuestas"]
+            resp = {"behavior": "allow", "updatedInput": entrada}
+            if decision == "siempre" and p["sugerencias"]:
+                resp["updatedPermissions"] = p["sugerencias"]
+            est = "respondido" if d.get("respuestas") else ("permitido siempre" if decision == "siempre" else "permitido")
+        else:
+            resp = {"behavior": "deny", "message": "El usuario lo ha denegado desde la isla."}
+            est = "denegado"
+        for m in reversed(E.mensajes):
+            if m["tipo"] == "permiso" and m["rid"] == rid:
+                E.act(m["id"], estado=est)
+                break
+        E.poner_fase("pensando" if not E.pendientes else "permiso")
+    escribir_claude({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": resp}})
+    return {"ok": True}
+
+
+def orden_parar(_):
+    with E.cv:
+        for rid in list(E.pendientes):
+            escribir_claude({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+                             "response": {"behavior": "deny", "message": "Interrumpido", "interrupt": True}}})
+        cerrar_pendientes("cortado")
+    escribir_claude({"type": "control_request", "request_id": "int-" + uuid.uuid4().hex[:8],
+                     "request": {"subtype": "interrupt"}})
+    with E.cv:
+        E.nuevo("aviso", texto="Interrumpido")
+        E.poner_fase("reposo")
+    return {"ok": True}
+
+
+def cambiar_a(cid, h):
+    """Guarda la conversación actual y pone otra (la nueva o una guardada). Mata el claude en marcha."""
+    matar()
+    with E.cv:
+        cerrar_pendientes("cortado")
+        E.guardar()
+        E.cid = cid
+        E.poner_conv(h)
+        escribir(F_ACTIVA, cid)
+        E._op({"op": "limpiar"})
+        for m in E.mensajes:
+            E._op({"op": "nuevo", "m": dict(m)})
+        E._op({"op": "estado", "e": E.resumen_estado()})
+
+
+def orden_nueva(_):
+    if not E.mensajes and not E.sesion:
+        return {"ok": True}  # ya está en una vacía
+    cambiar_a(nuevo_cid(), {})
+    return {"ok": True}
+
+
+def orden_abrir(d):
+    cid = d.get("id")
+    if not cid_valido(cid) or not os.path.exists(ruta_conv(cid)):
+        return {"ok": False}
+    if cid != E.cid:
+        cambiar_a(cid, leer_conv(cid))
+    return {"ok": True}
+
+
+def orden_borrar(d):
+    cid = d.get("id")
+    if not cid_valido(cid) or cid == E.cid:
+        return {"ok": False}
+    try:
+        os.unlink(ruta_conv(cid))
+    except OSError:
+        pass
+    with E.cv:
+        return E.listar()
+
+
+def orden_terminal(_):
+    """Sigue la misma conversación en Konsole (la isla la retoma después con --resume)."""
+    matar()
+    with E.cv:
+        cerrar_pendientes("cortado")
+        E.poner_fase("reposo")
+        E._op({"op": "estado", "e": E.resumen_estado()})
+        sid = E.sesion
+    args = ["konsole", "--workdir", CARPETA, "-e", CLAUDE] + (["--resume", sid] if sid else [])
+    subprocess.Popen(args, cwd=CARPETA, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"ok": True}
+
+
+ORDENES = {"/enviar": orden_enviar, "/permiso": orden_permiso, "/parar": orden_parar,
+           "/nueva": orden_nueva, "/terminal": orden_terminal,
+           "/abrir": orden_abrir, "/borrar": orden_borrar}
+
+
+class Manejador(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def _permitido(self):
+        host = self.headers.get("Host", "")
+        if host not in ("127.0.0.1:%d" % PUERTO, "localhost:%d" % PUERTO):
+            return False
+        return secrets.compare_digest(self.headers.get("X-Isla-Token", ""), TOKEN)
+
+    def _json(self, codigo, obj):
+        cuerpo = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(codigo)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def do_GET(self):
+        if not self._permitido():
+            return self._json(403, {"error": "prohibido"})
+        u = urlparse(self.path)
+        if u.path == "/conversaciones":
+            with E.cv:
+                return self._json(200, E.listar())
+        if u.path != "/eventos":
+            return self._json(404, {})
+        q = parse_qs(u.query)
+        try:
+            v = int(q.get("desde", ["0"])[0])
+        except ValueError:
+            v = 0
+        limite = time.monotonic() + 25
+        with E.cv:
+            while E.version == v and v > 0:
+                resto = limite - time.monotonic()
+                if resto <= 0:
+                    break
+                E.cv.wait(resto)
+            # Un respiro breve agrupa los trozos de texto que llegan seguidos.
+        time.sleep(0.04)
+        with E.cv:
+            r = E.desde(v)
+        self._json(200, r)
+
+    def do_POST(self):
+        if not self._permitido():
+            return self._json(403, {"error": "prohibido"})
+        f = ORDENES.get(urlparse(self.path).path)
+        if f is None:
+            return self._json(404, {})
+        try:
+            n = min(int(self.headers.get("Content-Length", "0")), 1_000_000)
+            d = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return self._json(400, {"error": "json"})
+        self._json(200, f(d if isinstance(d, dict) else {}))
+
+
+def salir(*_):
+    matar()
+    with E.cv:
+        E.guardar()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, salir)
+    signal.signal(signal.SIGINT, salir)
+    ThreadingHTTPServer.daemon_threads = True
+    ThreadingHTTPServer(("127.0.0.1", PUERTO), Manejador).serve_forever()

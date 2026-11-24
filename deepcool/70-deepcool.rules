@@ -1,0 +1,2 @@
+# DeepCool AK DIGITAL: acceso del usuario de la sesión a su hidraw (para neongrid-deepcool)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3633", TAG+="uaccess"

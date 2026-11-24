@@ -1,0 +1,7 @@
+{
+  "KPlugin": {"Id": "neongrid-juegos", "Name": "ESTACIÓN · Pantalla de los juegos", "Description": "Abre los juegos en la pantalla de arriba o en la de abajo, según el botón del dock",
+              "Version": "1.0", "License": "GPL-3.0", "Authors": [{"Name": "neon-grid"}]},
+  "KPackageStructure": "KWin/Script",
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js"
+}

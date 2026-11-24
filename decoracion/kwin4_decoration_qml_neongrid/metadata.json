@@ -1,0 +1,10 @@
+{
+    "KPackageStructure": "KWin/Decoration",
+    "KPlugin": {
+        "Authors": [ { "Name": "neon-grid" } ],
+        "Description": "NeonGrid con el borde de la ventana activa en RGB animado",
+        "Id": "kwin4_decoration_qml_neongrid",
+        "License": "GPL",
+        "Name": "NeonGrid RGB"
+    }
+}

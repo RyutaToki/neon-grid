@@ -1,0 +1,10 @@
+[Unit]
+Description=Pantalla del disipador DeepCool AK620 DIGITAL
+
+[Service]
+ExecStart=%h/.local/bin/neongrid-deepcool --modo auto
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,9 @@
+{
+  "KPlugin": {
+    "Id": "org.neongrid.perifericos", "Name": "ESTACIÓN · Periféricos", "Description": "Batería de ratón, teclado, mando y auriculares (UPower)", "Icon": "battery-good",
+    "Category": "Windows and Tasks", "License": "GPL-3.0", "Version": "1.0",
+    "Authors": [{"Name": "neon-grid"}]
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

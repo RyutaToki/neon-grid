@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 60 60">
+<g id="topleft" transform="translate(0,0)"><rect width="1" height="1" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<g id="top" transform="translate(20,0)"><rect width="10" height="1" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<g id="topright" transform="translate(40,0)"><rect width="1" height="1" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<g id="left" transform="translate(0,20)"><rect width="1" height="10" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<g id="center" transform="translate(20,20)"><rect width="10" height="10" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<g id="right" transform="translate(40,20)"><rect width="1" height="10" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<g id="bottomleft" transform="translate(0,40)"><rect width="1" height="1" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<g id="bottom" transform="translate(20,40)"><rect width="10" height="1" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<g id="bottomright" transform="translate(40,40)"><rect width="1" height="1" fill="#0F0F0F" fill-opacity="0.85"/></g>
+<rect id="hint-left-margin" x="60" y="0" width="0" height="0" fill="none"/>
+<rect id="hint-right-margin" x="60" y="0" width="0" height="0" fill="none"/>
+<rect id="hint-top-margin" x="60" y="0" width="0" height="0" fill="none"/>
+<rect id="hint-bottom-margin" x="60" y="0" width="0" height="0" fill="none"/>
+</svg>

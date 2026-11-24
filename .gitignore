@@ -1,0 +1,17 @@
+# copias de seguridad y restos locales
+backup-*/
+backup-*.tar.gz
+*.bak*
+*.bak-*
+halo-estela-bak/
+capturas/
+__pycache__/
+*.pyc
+# compilados / generados
+halo/build/
+halo/*.so*
+cursor/rgb/
+*.qsb.bak*
+# notas privadas
+prompt-claude-code-portatil.md
+vader/

@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Pantalla del disipador DeepCool AK620 DIGITAL (y resto de la serie AK DIGITAL) sin la app de Windows.
+
+Muestra la temperatura de la CPU (k10temp Tctl) en la pantalla y el uso de CPU en la barra.
+    neongrid-deepcool [--modo temp|uso|auto] [--cada SEG] [--sin-alarma]
+auto alterna temperatura y uso cada 5 s. La alarma parpadea a partir de 90 °C.
+Protocolo tomado de deepcool-digital-linux (src/devices/ak_series.rs): informe HID 0x10 de 64 bytes.
+Solo usa la biblioteca estándar: escribe en /dev/hidrawN (ACL de uaccess por la regla udev).
+"""
+import argparse, os, time
+from pathlib import Path
+
+VID, PIDS = "00003633", {"00000001", "00000002", "00000003", "00000004"}   # AK400, AK620, AK500, AK500S
+LIMITE = 90
+ALTERNA = 5.0
+
+
+def busca_hidraw():
+    for h in sorted(Path("/sys/class/hidraw").glob("hidraw*")):
+        try:
+            ue = dict(l.split("=", 1) for l in (h / "device/uevent").read_text().splitlines() if "=" in l)
+        except OSError:
+            continue
+        bus_vid_pid = ue.get("HID_ID", "").split(":")
+        if len(bus_vid_pid) == 3 and bus_vid_pid[1] == VID and bus_vid_pid[2] in PIDS:
+            # los modelos «SE» se llaman A400… en vez de AK400… y no llevan el id de informe
+            return "/dev/" + h.name, not ue.get("HID_NAME", "").split(" ")[-1].startswith("AK")
+    return None, False
+
+
+def sensor_cpu():
+    for h in Path("/sys/class/hwmon").glob("hwmon*"):
+        try:
+            nombre = (h / "name").read_text().strip()
+        except OSError:
+            continue
+        if nombre in ("k10temp", "zenpower", "coretemp"):
+            for e in sorted(h.glob("temp*_label")):
+                if e.read_text().strip() in ("Tctl", "Tdie", "Package id 0"):
+                    return e.with_name(e.name.replace("_label", "_input"))
+            return h / "temp1_input"
+    return None
+
+
+def tiempos_cpu():
+    v = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+    return sum(v), v[3] + v[4]          # total, inactivo (idle + iowait)
+
+
+def paquete(modo, temp, uso, alarma, se):
+    d = bytearray(64)
+    d[0] = 16
+    valor = temp if modo == "temp" else uso
+    d[1] = 19 if modo == "temp" else 76
+    d[2] = 1 if uso < 15 else round(uso / 10)
+    d[3], d[4], d[5] = valor // 100, valor % 100 // 10, valor % 10
+    d[6] = int(alarma and temp >= LIMITE)
+    return bytes(d[1:] + b"\0") if se else bytes(d)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--modo", choices=("temp", "uso", "auto"), default="temp")
+    ap.add_argument("--cada", type=float, default=1.0)
+    ap.add_argument("--sin-alarma", action="store_true")
+    o = ap.parse_args()
+    sensor = sensor_cpu()
+    fd, se = None, False
+    previo = tiempos_cpu()
+    inicio = time.monotonic()
+    while True:
+        if fd is None:
+            ruta, se = busca_hidraw()
+            if ruta:
+                try:
+                    fd = os.open(ruta, os.O_WRONLY)
+                    init = bytearray(64); init[0] = 16; init[1] = 170
+                    os.write(fd, bytes(init[1:] + b"\0") if se else bytes(init))
+                    print("pantalla en", ruta, flush=True)
+                except OSError as e:
+                    print("no se puede abrir", ruta, e, flush=True)
+                    fd = None
+        time.sleep(o.cada)
+        ahora = tiempos_cpu()
+        total, inactivo = ahora[0] - previo[0], ahora[1] - previo[1]
+        previo = ahora
+        uso = max(0, min(100, round(100 * (total - inactivo) / total))) if total else 0
+        try:
+            temp = max(0, min(199, round(int(sensor.read_text()) / 1000))) if sensor else 0
+        except OSError:
+            temp = 0
+        modo = o.modo
+        if modo == "auto":
+            modo = "temp" if int((time.monotonic() - inicio) / ALTERNA) % 2 == 0 else "uso"
+        if fd is not None:
+            try:
+                os.write(fd, paquete(modo, temp, uso, not o.sin_alarma, se))
+            except OSError:            # desconectado o suspendido: se vuelve a buscar
+                os.close(fd); fd = None
+
+
+if __name__ == "__main__":
+    main()

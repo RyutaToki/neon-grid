@@ -1,0 +1,10 @@
+[Unit]
+Description=Vigila la carpeta del escritorio
+StartLimitIntervalSec=0
+
+[Path]
+PathChanged=%h/Escritorio
+Unit=escritorio-limpio.service
+
+[Install]
+WantedBy=default.target

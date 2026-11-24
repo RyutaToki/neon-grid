@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 60 60">
+<style type="text/css" id="current-color-scheme">.ColorScheme-ButtonFocus { color:#FF1F26; }</style>
+<g id="topleft" transform="translate(0,0)"><rect width="1" height="1" fill="#0F0F0F" fill-opacity="0.97"/><rect width="1" height="1" class="ColorScheme-ButtonFocus" style="fill:currentColor"/></g>
+<g id="top" transform="translate(20,0)"><rect width="10" height="1" fill="#0F0F0F" fill-opacity="0.97"/><rect width="10" height="1" class="ColorScheme-ButtonFocus" style="fill:currentColor"/></g>
+<g id="topright" transform="translate(40,0)"><rect width="1" height="1" fill="#0F0F0F" fill-opacity="0.97"/><rect width="1" height="1" class="ColorScheme-ButtonFocus" style="fill:currentColor"/><rect x="0" width="1" height="1" class="ColorScheme-ButtonFocus" style="fill:currentColor"/></g>
+<g id="left" transform="translate(0,20)"><rect width="1" height="10" fill="#0F0F0F" fill-opacity="0.97"/><rect width="1" height="10" class="ColorScheme-ButtonFocus" style="fill:currentColor"/></g>
+<g id="center" transform="translate(20,20)"><rect width="10" height="10" fill="#0F0F0F" fill-opacity="0.97"/></g>
+<g id="right" transform="translate(40,20)"><rect width="1" height="10" fill="#0F0F0F" fill-opacity="0.97"/><rect x="0" width="1" height="10" class="ColorScheme-ButtonFocus" style="fill:currentColor"/></g>
+<g id="bottomleft" transform="translate(0,40)"><rect width="1" height="1" fill="#0F0F0F" fill-opacity="0.97"/><rect y="0" width="1" height="1" class="ColorScheme-ButtonFocus" style="fill:currentColor"/><rect width="1" height="1" class="ColorScheme-ButtonFocus" style="fill:currentColor"/></g>
+<g id="bottom" transform="translate(20,40)"><rect width="10" height="1" fill="#0F0F0F" fill-opacity="0.97"/><rect y="0" width="10" height="1" class="ColorScheme-ButtonFocus" style="fill:currentColor"/></g>
+<g id="bottomright" transform="translate(40,40)"><rect width="1" height="1" fill="#0F0F0F" fill-opacity="0.97"/><rect width="1" height="1" class="ColorScheme-ButtonFocus" style="fill:currentColor"/></g>
+<rect id="hint-left-margin" x="60" y="0" width="8" height="8" fill="none"/>
+<rect id="hint-right-margin" x="60" y="0" width="8" height="8" fill="none"/>
+<rect id="hint-top-margin" x="60" y="0" width="8" height="8" fill="none"/>
+<rect id="hint-bottom-margin" x="60" y="0" width="8" height="8" fill="none"/>
+</svg>

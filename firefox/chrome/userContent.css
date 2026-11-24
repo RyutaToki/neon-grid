@@ -1,0 +1,9 @@
+/* Nueva pestaña: solo el fondo de escritorio de neon-grid */
+@-moz-document url("about:home"), url("about:newtab") {
+  html, body {
+    background: #000 url("fondo.png") center / cover no-repeat fixed !important;
+  }
+  body > *, .activity-stream, .outer-wrapper {
+    background: transparent !important;
+  }
+}

@@ -1,0 +1,12 @@
+[Unit]
+Description=Mando Xbox en los menús de ESTACIÓN (JUEGOS y ENERGÍA)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I -S %h/.local/bin/neongrid-mando
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

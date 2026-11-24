@@ -1,0 +1,12 @@
+[Unit]
+Description=Oscurecer las pantallas durante las conexiones de Moonlight
+After=graphical-session.target app-dev.lizardbyte.app.Sunshine.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/pantallas-moonlight
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

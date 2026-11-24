@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Reloj flotante de ESTACIÓN: abajo a la derecha de la pantalla de arriba, siempre encima y translúcido.
+    neongrid-reloj            escribe la regla de KWin y abre el reloj
+    neongrid-reloj --regla    solo escribe la regla e imprime pantalla y posición
+"""
+import json, os, subprocess, sys
+from pathlib import Path
+
+TITULO = "ESTACIÓN · Reloj"
+REGLA = "neongrid-reloj"
+ANCHO, ALTO = 330, 132          # tamaño de la ventana en Reloj.qml
+MARGEN_X, MARGEN_Y = 28, 28
+QML = Path.home() / ".local/share/neongrid-reloj/Reloj.qml"
+
+
+def pantalla_superior():
+    """(conector, x, y, ancho, alto) lógicos de la pantalla conectada más alta; DP-1 si no se puede saber."""
+    try:
+        salida = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True, timeout=5).stdout
+        conectadas = [s for s in json.loads(salida)["outputs"] if s.get("connected")]
+        s = min(conectadas, key=lambda s: (s["pos"]["y"], s["pos"]["x"]))
+        modo = next(m for m in s["modes"] if m["id"] == s["currentModeId"])
+        w, h = modo["size"]["width"], modo["size"]["height"]
+        if s.get("rotation") in (2, 8):  # girada 90° o 270°
+            w, h = h, w
+        esc = s.get("scale") or 1
+        return s["name"], s["pos"]["x"], s["pos"]["y"], round(w / esc), round(h / esc)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration):
+        return "DP-1", 0, 0, 2560, 1440
+
+
+def escribe_regla(x, y):
+    def es(g, k, v):
+        subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", g, "--key", k, v], check=True)
+    def lee(g, k):
+        return subprocess.run(["kreadconfig6", "--file", "kwinrulesrc", "--group", g, "--key", k],
+                              capture_output=True, text=True).stdout.strip()
+    valores = {
+        "Description": "Reloj flotante", "title": TITULO, "titlematch": "1", "types": "1",
+        "position": f"{x},{y}", "positionrule": "2",
+        "above": "true", "aboverule": "2",
+        "noborder": "true", "noborderrule": "2",
+        "acceptfocus": "false", "acceptfocusrule": "2",
+        "skiptaskbar": "true", "skiptaskbarrule": "2",
+        "skippager": "true", "skippagerrule": "2",
+        "skipswitcher": "true", "skipswitcherrule": "2",
+        "desktops": "", "desktopsrule": "2",     # en todos los entornos
+    }
+    for k, v in valores.items():
+        es(REGLA, k, v)
+    reglas = [r for r in lee("General", "rules").split(",") if r]
+    if REGLA not in reglas:
+        reglas.append(REGLA)
+    es("General", "rules", ",".join(reglas))
+    es("General", "count", str(len(reglas)))
+    subprocess.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def main():
+    nombre, px, py, w, h = pantalla_superior()
+    x, y = px + w - ANCHO - MARGEN_X, py + h - ALTO - MARGEN_Y
+    escribe_regla(x, y)
+    if "--regla" in sys.argv:
+        print(nombre, x, y)
+        return
+    os.execvp("qml6", ["qml6", str(QML), "--", nombre])
+
+
+if __name__ == "__main__":
+    main()

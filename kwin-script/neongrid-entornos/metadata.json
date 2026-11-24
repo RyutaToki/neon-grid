@@ -1,0 +1,7 @@
+{
+  "KPlugin": {"Id": "neongrid-entornos", "Name": "ESTACIÓN · Entornos dinámicos", "Description": "Meta+1 a Meta+9 crean y abren entornos; los vacíos del final se borran solos",
+              "Version": "1.0", "License": "GPL-3.0", "Authors": [{"Name": "neon-grid"}]},
+  "KPackageStructure": "KWin/Script",
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js"
+}

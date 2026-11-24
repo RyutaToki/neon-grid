@@ -1,0 +1,9 @@
+{
+  "KPlugin": {
+    "Id": "org.neongrid.isla", "Name": "ESTACIÓN · Isla", "Description": "Isla dinámica con Claude Code integrado", "Icon": "dialog-messages",
+    "Category": "Utilities", "License": "GPL-3.0", "Version": "1.0",
+    "Authors": [{"Name": "neon-grid"}]
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

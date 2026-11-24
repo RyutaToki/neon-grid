@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0">
+  <kcfgfile name=""/>
+  <group name="General">
+    <entry name="Image" type="String"><default></default></entry>
+    <entry name="Intensidad" type="Int"><default>70</default></entry>
+    <entry name="Velocidad" type="Int"><default>15</default></entry>
+    <entry name="SiempreAnimar" type="Bool"><default>false</default></entry>
+  </group>
+</kcfg>

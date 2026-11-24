@@ -1,0 +1,6 @@
+[Unit]
+Description=Retira del escritorio los accesos creados por lanzadores de juegos
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/escritorio-limpio.sh

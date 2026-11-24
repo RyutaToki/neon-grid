@@ -1,0 +1,13 @@
+# Recompila el halo del puntero (neon-grid) cuando se actualiza KWin: un plugin compilado
+# contra otra versión de KWin podría tumbarla. Si la compilación falla, se quita el plugin.
+# Instalar con: sudo install -Dm644 ~/neon-grid/halo/neongrid-halo.hook /etc/pacman.d/hooks/neongrid-halo.hook
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = kwin
+
+[Action]
+Description = Recompilando el halo RGB del puntero de neon-grid...
+When = PostTransaction
+Exec = /bin/sh -c 'if runuser -u TU_USUARIO -- /home/TU_USUARIO/neon-grid/halo/compilar.sh >/dev/null 2>&1; then install -Dm644 /home/TU_USUARIO/neon-grid/halo/build/neongrid_halo.so /usr/lib/qt6/plugins/kwin/effects/plugins/neongrid_halo.so; else rm -f /usr/lib/qt6/plugins/kwin/effects/plugins/neongrid_halo.so; echo "halo de neon-grid: no compila con esta KWin, quitado"; fi'

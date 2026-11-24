@@ -1,0 +1,9 @@
+{
+  "KPlugin": {
+    "Id": "org.neongrid.dock", "Name": "ESTACIÓN · Dock", "Description": "Accesos numerados y APAGAR", "Icon": "applications-all",
+    "Category": "Windows and Tasks", "License": "GPL-3.0", "Version": "1.0",
+    "Authors": [{"Name": "neon-grid"}]
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

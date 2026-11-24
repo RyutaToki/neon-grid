@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""RGB de los periféricos de ESTACIÓN sincronizado con los widgets (Rgb.qml): mismo ciclo de 20 s y mismo reloj.
+
+Habla con el servidor SDK de OpenRGB (servicio openrgb-servidor, 127.0.0.1:6742) con la biblioteca estándar.
+  - Con modo Direct (placa MSI, G502 X PLUS, G515 LS TKL, G733): modo Direct y todos los LEDs al tono actual, 5 veces por segundo.
+  - Sin Direct: modo Static con el color del modo, una vez por paso (36 por vuelta) para no saturar el I2C.
+  - Los de APAGADOS (la gráfica Sapphire) se dejan en modo Off.
+Al parar deja todo en el rojo de neon-grid (Static si existe).
+    neongrid-rgb-perifericos            anima
+    neongrid-rgb-perifericos --listar   muestra los dispositivos, modos y LEDs que ve
+    neongrid-rgb-perifericos --restaurar  deja el rojo fijo
+"""
+import colorsys, signal, socket, struct, subprocess, sys, time
+
+HOST, PUERTO = "127.0.0.1", 6742
+PERIODO = 20.0
+PASOS = 36                     # pasos de la gráfica (y de Konsole/puntero)
+INTERVALO = 0.2                # cada cuánto se actualizan los dispositivos con Direct
+ROJO = (255, 31, 38)
+APAGADOS = ("radeon",)       # dispositivos que se dejan en modo Off (por nombre, sin mayúsculas): la gráfica, a petición del usuario
+REVISA = 30.0                  # segundos entre recuentos de dispositivos (los inalámbricos aparecen y desaparecen)
+
+# paquetes del SDK de OpenRGB
+CONTROLLER_COUNT, CONTROLLER_DATA, PROTOCOL_VERSION, CLIENT_NAME = 0, 1, 40, 50
+DEVICE_LIST_UPDATED = 100
+RESIZEZONE, UPDATELEDS, SETCUSTOMMODE, UPDATEMODE = 1000, 1050, 1100, 1101
+LEDS_ARGB = 60                 # tamaño que se da a los conectores ARGB sin configurar (JRAINBOW): sobra para disipador y ventiladores
+COLORS_PER_LED, COLORS_MODE_SPECIFIC = 1, 2
+VERSION = 0                    # formato más simple del protocolo; basta para modos y LEDs
+
+
+class Lector:
+    def __init__(self, b):
+        self.b, self.i = b, 0
+
+    def u(self, fmt):
+        v = struct.unpack_from("<" + fmt, self.b, self.i)
+        self.i += struct.calcsize("<" + fmt)
+        return v[0] if len(v) == 1 else v
+
+    def s(self):
+        n = self.u("H")
+        t = self.b[self.i:self.i + n].rstrip(b"\0").decode(errors="replace")
+        self.i += n
+        return t
+
+    def colores(self):
+        n = self.u("H")
+        c = [self.u("4B")[:3] for _ in range(n)]
+        return c
+
+
+def leer_dispositivo(datos):
+    r = Lector(datos)
+    r.u("I")                                   # tamaño
+    d = {"tipo": r.u("i"), "nombre": r.s()}
+    for _ in range(4):                         # descripción, versión, serie, ubicación
+        r.s()
+    nmodos = r.u("H")
+    d["activo"] = r.u("i")
+    d["modos"] = []
+    for _ in range(nmodos):
+        m = {"nombre": r.s(), "valor": r.u("i"), "flags": r.u("I")}
+        m["speed_min"], m["speed_max"], m["colors_min"], m["colors_max"] = r.u("4I")
+        m["speed"], m["direction"], m["color_mode"] = r.u("3I")
+        m["colores"] = r.colores()
+        d["modos"].append(m)
+    d["zonas"] = []
+    for _ in range(r.u("H")):
+        z = {"nombre": r.s(), "tipo": r.u("i")}
+        z["min"], z["max"], z["leds"] = r.u("3I")
+        n = r.u("H")
+        r.i += n                               # matriz (alto, ancho, datos)
+        d["zonas"].append(z)
+    nleds = r.u("H")
+    for _ in range(nleds):
+        r.s(); r.u("I")
+    d["nleds"] = nleds
+    return d
+
+
+class OpenRGB:
+    def __init__(self):
+        self.k = socket.create_connection((HOST, PUERTO), timeout=5)
+        self.enviar(0, CLIENT_NAME, b"neongrid-rgb\0")
+
+    def enviar(self, disp, paquete, datos=b""):
+        self.k.sendall(b"ORGB" + struct.pack("<III", disp, paquete, len(datos)) + datos)
+
+    def recibir(self, esperado):
+        while True:
+            cab = self.exacto(16)
+            _, disp, paquete, n = struct.unpack("<4sIII", cab)
+            datos = self.exacto(n)
+            if paquete == esperado:
+                return datos
+            # DEVICE_LIST_UPDATED u otros avisos: se ignoran aquí, el bucle vuelve a contar cada REVISA
+
+    def exacto(self, n):
+        b = b""
+        while len(b) < n:
+            t = self.k.recv(n - len(b))
+            if not t:
+                raise ConnectionError("OpenRGB cerró la conexión")
+            b += t
+        return b
+
+    def dispositivos(self):
+        self.enviar(0, CONTROLLER_COUNT)
+        n = struct.unpack("<I", self.recibir(CONTROLLER_COUNT))[0]
+        salida = []
+        for i in range(n):
+            self.enviar(i, CONTROLLER_DATA, struct.pack("<I", VERSION))
+            salida.append(leer_dispositivo(self.recibir(CONTROLLER_DATA)))
+        return salida
+
+    def redimensionar(self, i, zona, n):
+        self.enviar(i, RESIZEZONE, struct.pack("<ii", zona, n))
+
+    def direct(self, i):
+        self.enviar(i, SETCUSTOMMODE)
+
+    def leds(self, i, n, color):
+        cuerpo = struct.pack("<H", n) + bytes((*color, 0)) * n
+        self.enviar(i, UPDATELEDS, struct.pack("<I", len(cuerpo) + 4) + cuerpo)
+
+    def modo(self, i, indice, m, color):
+        def s(t):
+            b = t.encode() + b"\0"
+            return struct.pack("<H", len(b)) + b
+        n = max(len(m["colores"]), 1) if m["color_mode"] == COLORS_MODE_SPECIFIC else len(m["colores"])
+        cuerpo = (s(m["nombre"]) + struct.pack("<iI4I3I", m["valor"], m["flags"], m["speed_min"], m["speed_max"],
+                                                m["colors_min"], m["colors_max"], m["speed"], m["direction"],
+                                                m["color_mode"])
+                  + struct.pack("<H", n) + bytes((*color, 0)) * n)
+        self.enviar(i, UPDATEMODE, struct.pack("<Ii", len(cuerpo) + 8, indice) + cuerpo)
+
+
+def tono(h):
+    # mismo tono que Rgb.qml; saturación y brillo al máximo, que en los LEDs el neón algo desaturado sale rosa
+    return tuple(round(c * 255) for c in colorsys.hsv_to_rgb(h % 1.0, 1.0, 1.0))
+
+
+def buscar(d, nombre):
+    for k, m in enumerate(d["modos"]):
+        if m["nombre"].lower() == nombre:
+            return k, m
+    return None, None
+
+
+def apagado(d):
+    return any(a in d["nombre"].lower() for a in APAGADOS)
+
+
+def apagar(o, i, d):
+    k, m = buscar(d, "off")
+    if m is not None and d["activo"] != k:
+        o.modo(i, k, m, (0, 0, 0))
+
+
+def preparar(o):
+    """[(índice, tipo, dato)]: ('direct', nº de LEDs) o ('static', (índice de modo, modo))."""
+    plan = []
+    dispositivos = o.dispositivos()
+    for i, d in enumerate(dispositivos):
+        vacias = [z for z, zona in enumerate(d["zonas"]) if zona["leds"] == 0 and zona["max"] > 0]
+        for z in vacias:
+            o.redimensionar(i, z, min(LEDS_ARGB, d["zonas"][z]["max"]))
+        if vacias:
+            time.sleep(0.2)
+            o.enviar(i, CONTROLLER_DATA, struct.pack("<I", VERSION))
+            dispositivos[i] = leer_dispositivo(o.recibir(CONTROLLER_DATA))
+    for i, d in enumerate(dispositivos):
+        if apagado(d):
+            apagar(o, i, d)
+            continue
+        k, m = buscar(d, "direct")
+        if m is not None and d["nleds"]:
+            o.direct(i)
+            plan.append((i, "direct", d["nleds"]))
+            continue
+        k, m = buscar(d, "static")
+        if m is not None:
+            plan.append((i, "static", (k, m, d["nleds"])))
+    return plan
+
+
+def pintar(o, plan, color, tambien_static):
+    for i, tipo, dato in plan:
+        if tipo == "direct":
+            o.leds(i, dato, color)
+        elif tambien_static:
+            k, m, n = dato
+            o.modo(i, k, m, color)
+            if m["color_mode"] == COLORS_PER_LED and n:
+                o.leds(i, n, color)
+
+
+def restaurar(*_):
+    try:
+        o = OpenRGB()
+        for i, d in enumerate(o.dispositivos()):
+            if apagado(d):
+                apagar(o, i, d)
+                continue
+            k, m = buscar(d, "static")
+            if m is not None:
+                o.modo(i, k, m, ROJO)
+                if m["color_mode"] == COLORS_PER_LED and d["nleds"]:
+                    o.leds(i, d["nleds"], ROJO)
+            elif d["nleds"]:
+                o.leds(i, d["nleds"], ROJO)
+        time.sleep(0.5)
+    except OSError:
+        pass
+    sys.exit(0)
+
+
+def listar():
+    for i, d in enumerate(OpenRGB().dispositivos()):
+        modos = ", ".join(f'{m["nombre"]}({m["color_mode"]})' for m in d["modos"])
+        zonas = ", ".join(f'{z["nombre"]}={z["leds"]} [{z["min"]}-{z["max"]}]' for z in d["zonas"])
+        print(f'{i}: {d["nombre"]}  LEDs={d["nleds"]}  activo={d["activo"]}\n   modos: {modos}\n   zonas: {zonas}')
+
+
+def main():
+    if "--listar" in sys.argv:
+        return listar()
+    if "--restaurar" in sys.argv:
+        restaurar()
+    signal.signal(signal.SIGTERM, restaurar)
+    while True:
+        try:
+            o = OpenRGB()
+            plan, contado, paso_previo = preparar(o), time.monotonic(), -1
+            if not o.dispositivos():
+                # al arrancar la sesión OpenRGB a veces escanea antes de que estén los USB y se queda sin nada:
+                # se reinicia el servidor (no hay petición de reescaneo en el SDK)
+                print("OpenRGB sin dispositivos: reinicio el servidor", flush=True)
+                o.k.close()
+                subprocess.run(["systemctl", "--user", "restart", "openrgb-servidor"])
+                time.sleep(15)
+                continue
+            while True:
+                if time.monotonic() - contado > REVISA:
+                    plan, contado = preparar(o), time.monotonic()
+                ahora = time.time()
+                h = (ahora % PERIODO) / PERIODO
+                paso = int(h * PASOS)
+                pintar(o, plan, tono(h), paso != paso_previo)
+                paso_previo = paso
+                time.sleep(max(0.02, INTERVALO - (time.time() - ahora)))
+        except OSError as e:                   # servidor parado o reiniciándose: se reintenta
+            print("OpenRGB no disponible:", e, flush=True)
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

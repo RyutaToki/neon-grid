@@ -1,0 +1,9 @@
+{
+  "KPlugin": {
+    "Id": "org.neongrid.escuadra", "Name": "ESTACIÓN · Escuadra", "Description": "Escuadra de visor en una esquina", "Icon": "transform-crop",
+    "Category": "Windows and Tasks", "License": "GPL-3.0", "Version": "1.0",
+    "Authors": [{"Name": "neon-grid"}]
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -1,0 +1,13 @@
+{
+  "KPackageStructure": "Plasma/Wallpaper",
+  "KPlugin": {
+    "Id": "org.neongrid.matrix",
+    "Name": "ESTACIÓN · Matrix",
+    "Description": "Imagen de fondo con lluvia de números, letras y símbolos rojos detrás",
+    "Icon": "preferences-desktop-wallpaper",
+    "License": "GPL-3.0",
+    "Version": "1.0",
+    "Authors": [{"Name": "neon-grid"}]
+  },
+  "X-Plasma-MainScript": "ui/main.qml"
+}

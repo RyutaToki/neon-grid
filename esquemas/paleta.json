@@ -1,0 +1,16 @@
+{
+ "neon": "FF1F26",
+ "medio": "8C8C8C",
+ "oscuro": "290A0B",
+ "panel": "0F0F0F",
+ "base": "0A0A0A",
+ "linea": "2E2E2E",
+ "texto": "F5F5F5",
+ "texto2": "C8C8C8",
+ "apagado": "9A9A9A",
+ "anclado": "6E6E6E",
+ "magenta": "D56E1A",
+ "alerta": "FFB020",
+ "claro": "BDBDBD",
+ "claro2": "DADADA"
+}

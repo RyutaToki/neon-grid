@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0">
+  <kcfgfile name=""/>
+  <group name="General">
+    <entry name="entradas" type="StringList">
+      <default>TERMINAL|org.kde.konsole|terminal,ARCHIVOS|org.kde.dolphin|carpeta,NAVEGADOR|firefox|globo,MÚSICA|com.github.th-ch.youtube-music|musica,JUEGOS|steam|mando|hub,JUEGOS ARRIBA||pantalla|juegos-pantalla,RELOJ||reloj|reloj,SOLO ARRIBA||solo|solo-arriba,VENTANAS||ventanas|ventanas,AJUSTES|systemsettings|ajustes,MODO REMOTO||remoto|remoto</default>
+    </entry>
+    <entry name="mitad" type="Int">
+      <default>0</default>
+    </entry>
+  </group>
+</kcfg>

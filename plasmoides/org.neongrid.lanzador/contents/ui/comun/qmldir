@@ -1,0 +1,7 @@
+singleton Rgb 1.0 Rgb.qml
+Barra 1.0 Barra.qml
+Brillo 1.0 Brillo.qml
+Chaflan 1.0 Chaflan.qml
+Linea 1.0 Linea.qml
+Mono 1.0 Mono.qml
+BordeTooltip 1.0 BordeTooltip.qml

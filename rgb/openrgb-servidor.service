@@ -1,0 +1,13 @@
+[Unit]
+Description=Servidor SDK de OpenRGB (solo local) para el RGB de ESTACIÓN
+After=graphical-session.target
+
+[Service]
+# espera a que udev deje listos los USB (ratón, cascos, teclado, placa) antes del escaneo
+ExecStartPre=/bin/sleep 8
+ExecStart=/usr/bin/openrgb --server --server-host 127.0.0.1 --noautoconnect
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

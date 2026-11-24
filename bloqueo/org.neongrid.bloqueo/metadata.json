@@ -1,0 +1,12 @@
+{
+    "KPackageStructure": "Plasma/Shell",
+    "KPlugin": {
+        "Authors": [{ "Name": "neon-grid" }],
+        "Description": "Solo la pantalla de bloqueo de neon-grid (reloj RGB); el escritorio sigue siendo org.kde.plasma.desktop",
+        "Id": "org.neongrid.bloqueo",
+        "License": "GPL",
+        "Name": "neon-grid bloqueo",
+        "Version": "1.0"
+    },
+    "X-Plasma-APIVersion": "2"
+}

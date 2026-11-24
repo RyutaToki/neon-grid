@@ -1,0 +1,11 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "neon-grid" }],
+        "Category": "Appearance",
+        "Description": "Puntero RGB: KWin dibuja el puntero con las partes rojas de NeonGrid girando por el arcoíris de 20 s",
+        "EnabledByDefault": false,
+        "License": "GPL",
+        "Name": "Puntero RGB (neon-grid)"
+    },
+    "X-KDE-Ordering": 90
+}

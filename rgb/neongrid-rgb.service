@@ -1,0 +1,12 @@
+[Unit]
+Description=RGB de ESTACIÓN: Konsole, puntero del ratón y acento de KDE
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/neongrid-rgb
+ExecStopPost=%h/.local/bin/neongrid-rgb --restaurar
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
